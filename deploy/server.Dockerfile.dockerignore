@@ -1,0 +1,8 @@
+# Allow-list: send only what the image copies
+*
+!LICENSE
+!models
+!server
+!web/tinyasr.wasm
+!web/tinyasr-relaxed.wasm
+server/node_modules

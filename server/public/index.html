@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tinyasr server</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { max-width: 760px; margin: 0 auto; padding: 24px 16px; font: 15px/1.5 system-ui, sans-serif; }
+  input, select, button { font: inherit; padding: 7px 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  #out { min-height: 180px; border: 1px solid #8886; border-radius: 10px; padding: 14px; white-space: pre-wrap; }
+  #tail { opacity: .55; }
+  #stats, #status { font-size: 13px; opacity: .75; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <h1>tinyasr (server recognition)</h1>
+  <p>Audio is sent to this server and transcribed there.</p>
+  <div class="bar">
+    <input id="server" type="url" placeholder="Backend URL (https://…)" size="34" autocomplete="off">
+    <input id="key" type="password" placeholder="API key" autocomplete="off">
+    <select id="lang"><option value="en">English</option></select>
+    <button id="mic">Record</button>
+    <label>Transcribe a file: <input id="file" type="file" accept="audio/*,video/*"></label>
+  </div>
+  <p id="status">Enter the API key, then record.</p>
+  <div id="out"><span id="final"></span> <span id="tail"></span></div>
+  <p id="stats"></p>
+  <script src="config.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>

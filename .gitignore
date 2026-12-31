@@ -1,0 +1,8 @@
+target/
+examples/*
+!examples/client.py
+Cargo.lock
+node_modules/
+web/index.original.html
+.vercel
+.env*
