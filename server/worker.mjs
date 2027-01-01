@@ -13,6 +13,8 @@ const { instance } = await WebAssembly.instantiate(wasm, { env: { now: () => per
 const x = instance.exports;
 
 const BEAM = 1;
+const TERM_BEAM = 4;           // used when terms are given: biasing only works in beam search
+const TERM_SCORE = 2.5;
 const FILE_STEP = 5 * 16000;   // samples per file step; the loop yields between steps so live streams keep moving
 const models = new Map();      // file -> model pointer
 const sessions = new Map();    // stream id -> { ptr, samples }
@@ -82,9 +84,18 @@ function withPcm(pcm, call) {
   }
 }
 
-async function transcribe({ lang, pcm }) {
+// names / technical terms sent by the client: the engine favours them while decoding
+function boost(set, target, terms) {
+  if (!terms) return;
+  const t = put(new TextEncoder().encode(terms + "\0"));
+  set(target, t[0], 0, 0, TERM_SCORE);
+  free(t);
+}
+
+async function transcribe({ lang, pcm, terms }) {
   const m = model(lang);
-  const f = withLang(lang, (l, err, n) => x.tinyasr_file_new(m, l, BEAM, err, n));
+  const f = withLang(lang, (l, err, n) => x.tinyasr_file_new(m, l, terms ? TERM_BEAM : BEAM, err, n));
+  boost(x.tinyasr_file_set_context, f, terms);
   const words = [];
   const drain = () => {
     for (let r; (r = x.tinyasr_file_next(f)); ) words.push(...JSON.parse(str(r)));
@@ -107,9 +118,10 @@ async function transcribe({ lang, pcm }) {
 }
 
 const handlers = {
-  open({ id, lang }) {
+  open({ id, lang, terms }) {
     const m = model(lang);
-    const ptr = withLang(lang, (l, err, n) => x.tinyasr_session_new(m, l, x.tinyasr_clock(), BEAM, 0, err, n));
+    const ptr = withLang(lang, (l, err, n) => x.tinyasr_session_new(m, l, x.tinyasr_clock(), terms ? TERM_BEAM : BEAM, 0, err, n));
+    boost(x.tinyasr_session_set_context, ptr, terms);
     sessions.set(id, { ptr, samples: 0 });
     parentPort.postMessage({ id, type: "ready" });
   },

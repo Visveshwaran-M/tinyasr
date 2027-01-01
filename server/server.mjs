@@ -61,6 +61,9 @@ function originAllowed(req) {
   return ORIGINS.has(origin) || origin === `https://${host}` || origin === `http://${host}`;
 }
 
+// Terms to boost travel base64url-encoded in a header or subprotocol, not in the URL: they may be personal names.
+const decodeTerms = (value) => Buffer.from(value ?? "", "base64url").toString().slice(0, 500);
+
 // ---- HTTP ----
 const STATIC = new Map(
   [
@@ -111,6 +114,7 @@ function parseWav(buf) {
 }
 
 async function transcribe(req, res, lang) {
+  const terms = decodeTerms(req.headers["x-context"]);
   if (!LANGUAGES.has(lang)) return send(res, 400, { error: "unknown language" });
   const pcm = parseWav(await readBody(req));
   const w = leastBusy();
@@ -121,7 +125,7 @@ async function transcribe(req, res, lang) {
   try {
     const out = await new Promise((resolve) => {
       w.jobs.set(id, resolve);
-      w.worker.postMessage({ type: "file", id, lang, pcm }, [pcm.buffer]);
+      w.worker.postMessage({ type: "file", id, lang, pcm, terms }, [pcm.buffer]);
     });
     if (out.type === "error") return send(res, 500, { error: out.error });
     const { text, words, processingMs } = out;
@@ -147,7 +151,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Methods": "GET, POST",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Context",
         "Access-Control-Max-Age": "600",
       });
       return res.end();
@@ -185,10 +189,11 @@ server.on("upgrade", (req, socket, head) => {
   if (!authorized(key)) return reject("401 Unauthorized");
   const lang = url.searchParams.get("lang") || "en";
   if (!LANGUAGES.has(lang)) return reject("400 Bad Request");
-  wss.handleUpgrade(req, socket, head, (ws) => stream(ws, lang));
+  const terms = decodeTerms(offered.find((p) => p.startsWith("ctx."))?.slice(4));
+  wss.handleUpgrade(req, socket, head, (ws) => stream(ws, lang, terms));
 });
 
-function stream(ws, lang) {
+function stream(ws, lang, terms) {
   const w = leastBusy();
   if (!w || streams >= MAX_STREAMS) return ws.close(1013, "server busy");
   const id = randomUUID();
@@ -208,7 +213,7 @@ function stream(ws, lang) {
     ws.send(JSON.stringify(out));
     if (m.type === "done" || m.type === "error") ws.close(1000);
   });
-  w.worker.postMessage({ type: "open", id, lang });
+  w.worker.postMessage({ type: "open", id, lang, terms });
 
   ws.on("message", (data, binary) => {
     touch();

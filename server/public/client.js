@@ -10,6 +10,9 @@ $("server").value = localStorage.getItem("tinyasr.server") || window.ASR_BACKEND
 const join = (words) => words.reduce((s, w, i) => s + (i && !w.join && !/^\s/.test(w.text) ? " " : "") + w.text, "");
 const base64url = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
+// the terms box, encoded for a header or subprotocol; empty when nothing was typed
+const termList = (prefix) => ($("terms").value.trim() ? [prefix + base64url($("terms").value.trim())] : []);
+
 function release(rec) {
   rec.stream?.getTracks().forEach((t) => t.stop());
   rec.audio?.close();
@@ -37,7 +40,7 @@ async function start() {
     await rec.audio.audioWorklet.addModule("pcm-worklet.js");
     const url = api(`/v1/stream?lang=${encodeURIComponent($("lang").value)}`);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    rec.ws = new WebSocket(url, ["tinyasr", "key." + base64url($("key").value)]);
+    rec.ws = new WebSocket(url, ["tinyasr", "key." + base64url($("key").value), ...termList("ctx.")]);
   } catch (err) {
     return end(rec, "Could not start: " + err.message);
   }
@@ -118,7 +121,7 @@ $("file").onchange = async () => {
     const started = performance.now();
     const res = await fetch(api(`/v1/transcribe?lang=${encodeURIComponent($("lang").value)}`), {
       method: "POST",
-      headers: { Authorization: `Bearer ${$("key").value}` },
+      headers: { Authorization: `Bearer ${$("key").value}`, ...(termList("").length && { "X-Context": termList("")[0] }) },
       body: await toWav(file),
     });
     const out = await res.json();

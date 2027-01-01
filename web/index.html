@@ -55,6 +55,19 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
     <button id="clear" disabled>Clear</button>
     <button id="save" hidden>Save audio</button>
   </div>
+  <div class="card vocab">
+    <h2>Vocabulary: names and technical terms</h2>
+    <div class="tools">
+      <select id="vlist" aria-label="Vocabulary list"></select>
+      <button id="vnew" type="button">New list</button>
+      <button id="vdelete" type="button">Delete</button>
+      <label class="file">Import…<input id="vimport" type="file" accept=".txt,.csv,text/plain"></label>
+      <button id="vexport" type="button">Export</button>
+    </div>
+    <textarea id="terms" rows="3" maxlength="500" spellcheck="false" aria-label="Terms, separated by commas" placeholder="metformin, tachycardia, Tirunelveli"></textarea>
+    <p class="note" id="vcount"></p>
+    <p class="note">Saved in this browser only; do not add patient names on shared computers. Check every transcript before medical use.</p>
+  </div>
   <div id="dl" hidden></div>
   <div id="status">Loading…</div>
   <div id="lid" hidden></div>
@@ -140,6 +153,7 @@ async function instantiate(m, name) {
 // session logic (streaming pass, re-decodes, Silero VAD, end of turn) is in the library; this only moves bytes and JSON.
 let x = null;
 const models = {};  // file -> tinyasr_models pointer
+const TERM_BEAM = 4, TERM_SCORE = 2.5;  // with terms to boost: biasing only works in beam search
 const BEAM = 1;  // beam width of the full-context pass (0: the library's default, 4; 1: greedy): greedy, beam 4 is ~20% slower in wasm
 let S = 0, M = 0;
 function put(b) { const p = x.tinyasr_alloc(b.length); mem().set(b, p); return [p, b.length]; }
@@ -177,7 +191,18 @@ function create(make, lang) {
   if (!p) throw new Error(e || "could not start recognition");
   return p;
 }
-const newSession = lang => create((l, err, n) => x.tinyasr_session_new(M, l, x.tinyasr_clock(), BEAM, 0, err, n), lang);
+// names / technical terms the user typed: the engine favours them while decoding
+function boost(set, target, terms) {
+  if (!terms) return;
+  const t = cstr(terms);
+  set(target, t[0], 0, 0, TERM_SCORE);
+  free(t);
+}
+function newSession(lang, terms) {
+  const s = create((l, err, n) => x.tinyasr_session_new(M, l, x.tinyasr_clock(), terms ? TERM_BEAM : BEAM, 0, err, n), lang);
+  boost(x.tinyasr_session_set_context, s, terms);
+  return s;
+}
 function stop() {
   if (!S) return;
   postMessage({ type: "events", ev: JSON.parse(str(x.tinyasr_session_finish(S))) });
@@ -199,12 +224,12 @@ onmessage = async ev => {
     } else if (m.type === "start") {
       stop();
       M = models[m.file];
-      S = newSession(m.lang);
+      S = newSession(m.lang, m.terms);
     } else if (m.type === "replay") {
       // auto-detect switched the language: the old session is dropped (no events), a new one hears the recording so far
       if (S) { x.tinyasr_session_free(S); S = 0; }
       M = models[m.file];
-      S = newSession(m.lang);
+      S = newSession(m.lang, m.terms);
       const ev = [];
       for (const c of m.chunks) ev.push(...JSON.parse(str(withPcm(c, p => x.tinyasr_session_push(S, p, c.length)))));
       postMessage({ type: "events", reset: true, ev });
@@ -222,7 +247,8 @@ onmessage = async ev => {
       stop();
       const t = performance.now();
       const totalSec = m.x.length / 16000;
-      const f = create((l, err, n) => x.tinyasr_file_new(models[m.file], l, BEAM, err, n), m.lang);
+      const f = create((l, err, n) => x.tinyasr_file_new(models[m.file], l, m.terms ? TERM_BEAM : BEAM, err, n), m.lang);
+      boost(x.tinyasr_file_set_context, f, m.terms);
       const drain = () => {
         for (let r; (r = x.tinyasr_file_next(f));) {
           postMessage({ type: "events", ev: [{ type: "commit", words: JSON.parse(str(r)) }] });
@@ -294,6 +320,7 @@ onmessage = async ev => {
 </script>
 
 <script src="metrics.js"></script>
+<script src="vocab.js"></script>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -623,6 +650,8 @@ function onWorker(ev) {
 function busy(b) { ["mic", "model", "lang", "file"].forEach(id => $(id).disabled = b); }
 // the language to recognize in: always one (picked by hand, or the last one tinylid was sure of)
 const theLang = () => auto() ? lastLang() : $("lang").value;
+const terms = () => $("terms").value.trim();
+
 
 // ---- language auto-detect (tinylid) ----
 let lid = null, lidLangs = null, lidSeq = 0;
@@ -736,7 +765,7 @@ $("mic").onclick = async () => {
       if (auto()) autoStep(rec);
     };
     const { stream, ctx } = await openMic(true, onChunk);
-    worker.postMessage({ type: "start", file: MODELS[mi].file, lang: code(MODELS[mi].file, startLang || theLang()) });
+    worker.postMessage({ type: "start", file: MODELS[mi].file, lang: code(MODELS[mi].file, startLang || theLang()), terms: terms() });
     recording = { stream, ctx, rec };
     $("mic").disabled = false; $("mic").textContent = "■ Stop"; $("mic").classList.add("on");
     status(auto() ? `Listening… (${esc(langName(startLang))}, detecting the language)` : "Listening…");
@@ -796,7 +825,7 @@ async function switchTo(rec, r, sure = true) {
   if ((recording && recording.rec !== rec) || fileMode || rec.cleared || (rec.done && paras[paras.length - 1] !== rec.para)) return;  // something newer started meanwhile
   rec.lang = r.lang; rec.file = MODELS[mi].file;
   const live = recording?.rec === rec;
-  worker.postMessage({ type: "replay", file: rec.file, lang: code(rec.file, r.lang), chunks: recAudio.map(c => c.slice()), finish: !live });
+  worker.postMessage({ type: "replay", file: rec.file, lang: code(rec.file, r.lang), chunks: recAudio.map(c => c.slice()), finish: !live, terms: terms() });
   const what = `${esc(langName(r.lang))} (${sure ? "detected" : "likeliest, not sure"}, ${Math.round(100 * r.p)}%)`;
   status(live ? `Listening… ${what}` : `Done: ${what}`);
 }
@@ -901,10 +930,14 @@ async function transcribeFile(f) {
     } else await getModel(mi);
     status("Transcribing…");
     Metrics.transcribeStart();
-    worker.postMessage({ type: "file", file, x, lang: code(file, L) }, [x.buffer]);
+    worker.postMessage({ type: "file", file, x, lang: code(file, L), terms: terms() }, [x.buffer]);
   } catch (err) { Metrics.abort(); busy(false); status("Could not decode the file: " + esc(err.message)); }
 }
-$("file").onchange = () => $("file").files[0] && transcribeFile($("file").files[0]);
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  $("file").value = "";  // so that choosing the same file again (with another vocabulary) runs it again
+  if (f) transcribeFile(f);
+};
 document.addEventListener("dragover", ev => ev.preventDefault());
 document.addEventListener("drop", ev => { ev.preventDefault(); ev.dataTransfer.files[0] && transcribeFile(ev.dataTransfer.files[0]); });
 $("clear").onclick = clearText;
